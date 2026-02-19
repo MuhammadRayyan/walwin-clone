@@ -1,0 +1,235 @@
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+import pandas as pd
+import re
+import time
+
+# ==================================================
+# PATHS
+# ==================================================
+BASE_DIR = Path(__file__).resolve().parents[1]
+
+RAW_DATA_DIR = BASE_DIR / "data" / "raw"
+PROCESSED_DATA_DIR = BASE_DIR / "data" / "processed"
+
+RAW_DATA_DIR.mkdir(parents=True, exist_ok=True)
+PROCESSED_DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+
+BASE_URL = "https://www2.daad.de"
+data = []
+
+
+# ==================================================
+# SCRAPE DETAIL PAGE (duration + value)
+# ==================================================
+
+def scrape_details(page, url):
+    duration_text = ""
+    value_text = ""
+
+    try:
+        page.goto(url, timeout=60000)
+        page.wait_for_timeout(1500)
+    except:
+        return "", ""
+
+    # Ensure correct tab (Overview) is loaded
+    try:
+        container = page.locator("div#ueberblick.tab-pane.active")
+        container.wait_for(timeout=5000)
+    except:
+        return "", ""
+
+    # ==================================================
+    # DURATION (regex match: duration, Duration, etc.)
+    # ==================================================
+    try:
+        duration_h3 = container.locator("h3", has_text=re.compile(r"duration", re.I))
+        duration_h3.wait_for(timeout=3000)
+
+        paragraphs = duration_h3.locator("xpath=following-sibling::p").all()
+
+        duration_lines = []
+        for p in paragraphs:
+            txt = p.inner_text().strip()
+            if txt:
+                duration_lines.append(txt)
+
+        duration_text = " ".join(duration_lines)
+
+    except:
+        duration_text = ""
+
+    # ==================================================
+    # VALUE (full section extraction)
+    # ==================================================
+
+    try:
+        value_h3 = container.locator("h3", has_text=re.compile(r"value", re.I))
+        value_h3.wait_for(timeout=3000)
+
+        # Collect everything until next <h3>
+        value_section_nodes = value_h3.locator(
+            "xpath=following-sibling::*[not(self::h3)]"
+        )
+
+        collected = []
+
+        for el in value_section_nodes.all():
+
+            tag = el.evaluate("el => el.tagName.toLowerCase()")
+
+            # Collect <p> text
+            if tag == "p":
+                txt = el.inner_text().strip()
+                if txt:
+                    collected.append(txt)
+
+            # Collect <li> in any <ul>
+            if tag == "ul":
+                li_items = el.locator("li").all()
+                for li in li_items:
+                    txt = li.inner_text().strip()
+                    if txt:
+                        collected.append(txt)
+
+            # STOP when next <h3> appears
+            if tag == "h3":
+                break
+
+        value_text = " ".join(collected)
+
+    except:
+        value_text = ""
+
+    return duration_text, value_text
+
+
+# ==================================================
+# SCRAPE LIST PAGE
+# ==================================================
+
+def scrape_page(page):
+    entries = page.locator("li.entry.clearfix").all()
+
+    for entry in entries:
+
+        # ------------ TITLE ----------------
+        link_el = entry.locator("h2 a")
+        try:
+            title = link_el.inner_text(timeout=2000).strip()
+        except:
+            try:
+                title = link_el.text_content().strip()
+            except:
+                title = ""
+
+        # ------------ URL ----------------
+        try:
+            rel_url = link_el.get_attribute("href", timeout=2000)
+        except:
+            try:
+                rel_url = link_el.get_attribute("href")
+            except:
+                rel_url = None
+
+        full_url = BASE_URL + rel_url if rel_url else ""
+
+        # ------------ STATUS ----------------
+        try:
+            status = entry.locator("dd").nth(0).inner_text().strip()
+        except:
+            status = ""
+
+        # ------------ SUBJECTS ----------------
+        subjects = []
+        try:
+            subject_items = entry.locator("div.row.clearfix ul li").all()
+            for item in subject_items:
+                subjects.append(item.inner_text().strip())
+        except:
+            subjects = []
+
+        # ------------ DETAIL PAGE SCRAPE ----------------
+        duration, value = ("", "")
+
+        if full_url:
+            try:
+                duration, value = scrape_details(detail_page, full_url)
+            except:
+                duration, value = "", ""
+
+        # Store final row
+        data.append({
+            "title": title,
+            "url": full_url,
+            "status": status,
+            "subjects": ", ".join(subjects),
+            "duration": duration,
+            "value": value
+        })
+
+
+# ==================================================
+# MAIN SCRIPT
+# ==================================================
+
+with sync_playwright() as p:
+
+    browser = p.chromium.launch(headless=False)
+    page = browser.new_page()
+    detail_page = browser.new_page()
+
+    current_page = 1
+    last_count = -1
+
+    while True:
+
+        url = f"https://www2.daad.de/deutschland/stipendium/datenbank/en/21148-scholarship-database/?status=&origin=&subjectGrps=&daad=&intention=&q=&page={current_page}&back=1"
+
+        print(f"\n=== Scraping Page {current_page} ===\n")
+
+        try:
+            page.goto(url, timeout=60000)
+        except:
+            print("Failed to load page. Stopping.")
+            break
+
+        try:
+            page.wait_for_selector("li.entry.clearfix", timeout=8000)
+        except:
+            print("No scholarships found → stopping.")
+            break
+
+        entries = page.locator("li.entry.clearfix").all()
+        count = len(entries)
+        print(f"Found {count} scholarships")
+
+        if count == 0 or count == last_count:
+            print("Pagination ended.")
+            break
+
+        scrape_page(page)
+
+        last_count = count
+        current_page += 1
+
+    browser.close()
+
+
+# ==================================================
+# SAVE RESULT
+# ==================================================
+
+# ==================================================
+# SAVE RESULT
+# ==================================================
+
+df = pd.DataFrame(data)
+
+output_file = RAW_DATA_DIR / "daad_scholarships.csv"
+
+df.to_csv(output_file, index=False, encoding="utf-8")
+
+print(f"\nSaved CSV with {len(df)} records to {output_file}")

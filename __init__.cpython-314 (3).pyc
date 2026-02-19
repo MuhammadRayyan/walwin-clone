@@ -1,0 +1,138 @@
+"""
+API route definitions.
+All endpoint logic is defined here.
+"""
+
+from fastapi import APIRouter, HTTPException
+
+from src.api.schemas import (
+    HealthResponse,
+    InfoResponse,
+    RecommendRequest,
+    RecommendResponse,
+    ScholarshipRecommendation,
+    ErrorResponse,
+    EducationLevel,
+)
+from src.api.config import settings
+from src.api.logger import logger
+
+# Router instance - will be included in main app
+router = APIRouter()
+
+# Global variable for recommender (initialized in main.py)
+recommender = None
+scholarship_count = 0
+
+
+def set_recommender(rec, count: int):
+    """Set the recommender instance (called from main.py during startup)."""
+    global recommender, scholarship_count
+    recommender = rec
+    scholarship_count = count
+    logger.info(f"Recommender initialized with {count} scholarships")
+
+
+# ============================================================
+# GET /health
+# ============================================================
+@router.get(
+    "/health",
+    response_model=HealthResponse,
+    summary="Health Check",
+    description="Returns API health status. Use for monitoring and load balancer checks.",
+    tags=["System"]
+)
+async def health_check():
+    """Simple health check endpoint."""
+    logger.debug("Health check called")
+    return HealthResponse(status="ok")
+
+
+# ============================================================
+# GET /info
+# ============================================================
+@router.get(
+    "/info",
+    response_model=InfoResponse,
+    summary="API Information",
+    description="Returns API version, model info, and configuration details.",
+    tags=["System"]
+)
+async def get_info():
+    """Return API and model information."""
+    logger.debug("Info endpoint called")
+    return InfoResponse(
+        app_name=settings.APP_NAME,
+        version=settings.APP_VERSION,
+        model_name="TF-IDF + BERT Hybrid (all-MiniLM-L6-v2)",
+        total_scholarships=scholarship_count,
+        debug_mode=settings.DEBUG
+    )
+
+
+# ============================================================
+# POST /recommend
+# ============================================================
+@router.post(
+    "/recommend",
+    response_model=RecommendResponse,
+    summary="Get Scholarship Recommendations",
+    description="Submit a user profile and receive matching scholarship recommendations.",
+    tags=["Recommendations"]
+)
+async def get_recommendations(request: RecommendRequest):
+    """
+    Generate scholarship recommendations based on user profile.
+    
+    - **profile_text**: Describe your background, field of study, and goals
+    - **k**: Number of recommendations (default: 5, max: 20)
+    - **level_filter**: Optional filter for education level
+    """
+    logger.info(f"Recommendation request: k={request.k}, level_filter={request.level_filter}")
+    logger.debug(f"Profile text: {request.profile_text[:100]}...")
+    
+    # Check if recommender is initialized
+    if recommender is None:
+        logger.error("Recommender not initialized")
+        raise HTTPException(
+            status_code=503,
+            detail="Recommender model not initialized. Please try again later."
+        )
+    
+    try:
+        # Call the existing recommender logic
+        # Convert Enum to string value if present
+        level_value = request.level_filter.value if request.level_filter else None
+        
+        results = recommender.recommend(
+            user_profile=request.profile_text,
+            k=request.k,
+            level_filter=level_value
+        )
+        
+        # Convert to response schema
+        recommendations = [
+            ScholarshipRecommendation(
+                id=rec["id"],
+                title=rec["title"],
+                match_percentage=rec["match_percentage"],
+                similarity_score=rec["similarity_score"]
+            )
+            for rec in results
+        ]
+        
+        logger.info(f"Returning {len(recommendations)} recommendations")
+        
+        return RecommendResponse(
+            success=True,
+            count=len(recommendations),
+            recommendations=recommendations
+        )
+        
+    except Exception as e:
+        logger.error(f"Recommendation error: {str(e)}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Error generating recommendations: {str(e)}"
+        )

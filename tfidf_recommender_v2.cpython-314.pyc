@@ -1,0 +1,118 @@
+import pandas as pd
+import json
+from src.scripts.scholarship_tagger_v2 import ScholarshipTagger
+from src.models.tfidf_recommender_v2 import TFIDFRecommender
+from src.scripts.evaluation_metrics import RecommenderEvaluator
+
+
+def main():
+    # 1. Load the expanded dataset (created by prepare_data.py)
+    print("Loading expanded dataset...")
+    df = pd.read_csv("dataset/daad_scholarships_extracted_test.csv")
+
+    # 2. Run the new NLP Tagging
+    print("\nRunning Base Paper NLP Tagging...")
+    tagger = ScholarshipTagger()
+    df_tagged = tagger.tag_all_scholarships(df)
+    
+    # Save the tagged version so you can inspect it
+    df_tagged.to_csv("dataset/scholarships_tagged.csv", index=False)
+    print("Tagged data saved to dataset/scholarships_tagged.csv")
+
+    # 3. Initialize and Fit the Recommender
+    print("\nTraining TF-IDF Recommender (Base Paper Version)...")
+    # alpha parameter: controls TF-IDF vs BERT weighting
+    # alpha=0.5 (default): equal weight to TF-IDF (keywords) and BERT (semantic meaning)
+    # alpha=0.3: more weight to BERT (better semantic understanding)
+    # alpha=0.7: more weight to TF-IDF (keyword matching)
+    recommender = TFIDFRecommender(max_features=1000, alpha=0.3)
+    recommender.fit(df_tagged)
+
+    # ====== ORIGINAL SECTION (SINGLE USER TEST) ======
+    # 4. Define a Test Profile
+    user_profile = """I am a Master student in Engineering and Informatics. I specialize in Mathematics and Natural Sciences for a duration of 3 months with maximum 300 euros.I am looking for a scholarship for research in Germany."""
+    print("\nUser Profile:", user_profile)
+
+    # 5. Generate Recommendations
+    print("\nGenerating recommendations...")
+    recommendations = recommender.recommend(
+        user_profile,
+        k=3,
+        level_filter='masters'
+    )
+
+    # 6. Display Results with Explanations
+    print("\n" + "="*50)
+    print("TOP SCHOLARSHIP MATCHES")
+    print("="*50)
+    for i, rec in enumerate(recommendations, 1):
+        print(f"\n{i}. {rec['title']}")
+        print(f"   Match Score: {rec['match_percentage']}%")
+        # Get explanation for this specific recommendation
+        explanation = recommender.explain_recommendation(user_profile, rec['id'])
+        print(f"   Why this match? Keywords found: {', '.join(explanation)}")
+    print("\n" + "="*50)
+
+    # ====== NEW SECTION (EVALUATION METRICS) ======
+    print("\n\n" + "╔" + "="*58 + "╗")
+    print("║" + " "*15 + "RUNNING EVALUATION METRICS" + " "*18 + "║")
+    print("╚" + "="*58 + "╝\n")
+
+    # Create test profiles for evaluation
+    test_profiles = [
+        {
+            'id': 'profile_masters_stem_germany',
+            'name': 'Master\'s Student in Engineering',
+            'description': 'I am a Master student in Engineering and Informatics. I specialize in Mathematics and Natural Sciences for a duration of 3 months with maximum 300 euros. I am looking for a scholarship for research in Germany.',
+            'level': 'masters',
+            'areas': ['stem']
+        },
+        {
+            'id': 'profile_phd_stem_europe',
+            'name': 'PhD Candidate in STEM',
+            'description': 'I am a PhD candidate pursuing doctoral research in engineering and computer science. Interested in research opportunities across Europe with focus on technology and mathematics.',
+            'level': 'phd',
+            'areas': ['stem']
+        },
+        {
+            'id': 'profile_undergraduate_business',
+            'name': 'Undergraduate Business Student',
+            'description': 'Undergraduate student studying business and economics. Looking for study scholarships in Germany to support my education.',
+            'level': 'undergraduate',
+            'areas': ['economics']
+        },
+        {
+            'id': 'profile_masters_arts',
+            'name': 'Master\'s Student in Arts',
+            'description': 'Master student in humanities and design. Seeking research or study scholarships for artistic research in Europe.',
+            'level': 'masters',
+            'areas': ['arts']
+        },
+        {
+            'id': 'profile_phd_medicine',
+            'name': 'PhD Candidate in Medicine',
+            'description': 'PhD research in medical science and healthcare. Looking for doctoral research scholarships in Germany.',
+            'level': 'phd',
+            'areas': ['medicine']
+        }
+    ]
+
+    # Initialize evaluator
+    evaluator = RecommenderEvaluator(recommender, test_profiles)
+    
+    # Run evaluation
+    results = evaluator.evaluate_all(k=10)
+
+    # Print summary
+    evaluator.print_summary(results)
+
+    # Save results to JSON
+    evaluator.save_results(results, filename='evaluation_results.json')
+
+    print("\n" + "="*60)
+    print("Evaluation complete! Results saved to evaluation_results.json")
+    print("="*60 + "\n")
+
+
+if __name__ == "__main__":
+    main()

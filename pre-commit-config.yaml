@@ -1,0 +1,15 @@
+import json
+from typing import Dict, List
+
+def load_profiles(path: str) -> List[Dict]:
+    with open(path, "r") as f:
+        profiles = json.load(f)
+    return profiles
+
+def profile_to_text(profile: Dict) -> str:
+    return f"""
+    {profile.get('level','')}
+    {profile.get('area','')}
+    {profile.get('goals','')}
+    {profile.get('background','')}
+    """

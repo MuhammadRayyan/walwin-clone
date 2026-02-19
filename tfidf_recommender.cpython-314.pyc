@@ -1,0 +1,275 @@
+"""
+Pydantic models for API request/response validation.
+These schemas define the exact structure of data going in/out of the API.
+
+Includes:
+- Request validation with custom validators
+- Response schemas for consistent output
+- Enum types for restricted values
+- Detailed error messages
+"""
+
+from enum import Enum
+from typing import List, Optional
+from pydantic import BaseModel, Field, field_validator
+
+
+# ============================================================
+# Enums for Restricted Values
+# ============================================================
+
+class EducationLevel(str, Enum):
+    """Valid education levels for filtering scholarships."""
+    UNDERGRADUATE = "undergraduate"
+    MASTERS = "masters"
+    PHD = "phd"
+
+
+class StudyArea(str, Enum):
+    """Valid study areas for reference."""
+    STEM = "stem"
+    MEDICINE = "medicine"
+    ARTS = "arts"
+    ECONOMICS = "economics"
+
+
+# ============================================================
+# Request Schemas
+# ============================================================
+
+class RecommendRequest(BaseModel):
+    """
+    Request body for POST /recommend endpoint.
+    
+    Example:
+        {
+            "profile_text": "I am a Master student in Engineering...",
+            "k": 5,
+            "level_filter": "masters"
+        }
+    """
+    
+    profile_text: str = Field(
+        ...,
+        min_length=10,
+        max_length=2000,
+        description="User profile description. Must be between 10-2000 characters.",
+        examples=["I am a Master student in Engineering looking for research scholarships in Germany."]
+    )
+    
+    k: int = Field(
+        default=5,
+        ge=1,
+        le=20,
+        description="Number of recommendations to return. Must be between 1-20."
+    )
+    
+    level_filter: Optional[EducationLevel] = Field(
+        default=None,
+        description="Filter by education level. Valid values: 'undergraduate', 'masters', 'phd'"
+    )
+    
+    # -------------------- Custom Validators --------------------
+    
+    @field_validator("profile_text")
+    @classmethod
+    def validate_profile_text(cls, v: str) -> str:
+        """Validate and clean profile text."""
+        # Strip whitespace
+        v = v.strip()
+        
+        # Check if empty after stripping
+        if not v:
+            raise ValueError("Profile text cannot be empty or contain only whitespace")
+        
+        # Check minimum word count (at least 3 words)
+        word_count = len(v.split())
+        if word_count < 3:
+            raise ValueError(f"Profile text must contain at least 3 words. Found: {word_count}")
+        
+        # Check for meaningful content (not just repeated characters)
+        unique_chars = set(v.lower().replace(" ", ""))
+        if len(unique_chars) < 5:
+            raise ValueError("Profile text must contain meaningful content with varied characters")
+        
+        return v
+    
+    @field_validator("k")
+    @classmethod
+    def validate_k(cls, v: int) -> int:
+        """Validate k value."""
+        if v < 1:
+            raise ValueError("k must be at least 1")
+        if v > 20:
+            raise ValueError("k cannot exceed 20 to ensure reasonable response times")
+        return v
+
+    class Config:
+        """Pydantic model configuration."""
+        json_schema_extra = {
+            "example": {
+                "profile_text": "I am a Master student in Engineering and Informatics. I specialize in Mathematics and Natural Sciences. I am looking for a scholarship for research in Germany.",
+                "k": 5,
+                "level_filter": "masters"
+            }
+        }
+
+
+# ============================================================
+# Response Schemas
+# ============================================================
+
+class HealthResponse(BaseModel):
+    """Response for GET /health endpoint."""
+    status: str = Field(
+        description="Health status",
+        examples=["ok"]
+    )
+
+
+class InfoResponse(BaseModel):
+    """Response for GET /info endpoint."""
+    app_name: str = Field(description="Application name")
+    version: str = Field(description="API version")
+    model_name: str = Field(description="ML model identifier")
+    total_scholarships: int = Field(description="Number of scholarships in database")
+    debug_mode: bool = Field(description="Whether debug mode is enabled")
+    
+    class Config:
+        json_schema_extra = {
+            "example": {
+                "app_name": "Scholarship Recommender API",
+                "version": "1.0.0",
+                "model_name": "TF-IDF + BERT Hybrid (all-MiniLM-L6-v2)",
+                "total_scholarships": 169,
+                "debug_mode": True
+            }
+        }
+
+
+class ScholarshipRecommendation(BaseModel):
+    """Single scholarship recommendation in response."""
+    id: str = Field(
+        description="Unique scholarship identifier",
+        examples=["SCHOL_42"]
+    )
+    title: str = Field(
+        description="Scholarship title",
+        examples=["DAAD Research Grants in Germany"]
+    )
+    match_percentage: int = Field(
+        ge=0,
+        le=100,
+        description="Match score as percentage (0-100)"
+    )
+    similarity_score: float = Field(
+        ge=0.0,
+        le=1.0,
+        description="Raw similarity score (0.0-1.0)"
+    )
+
+
+class RecommendResponse(BaseModel):
+    """Response for POST /recommend endpoint."""
+    success: bool = Field(
+        default=True,
+        description="Whether the request was successful"
+    )
+    count: int = Field(
+        ge=0,
+        description="Number of recommendations returned"
+    )
+    recommendations: List[ScholarshipRecommendation] = Field(
+        description="List of scholarship recommendations"
+    )
+    
+    class Config:
+        json_schema_extra = {
+            "example": {
+                "success": True,
+                "count": 3,
+                "recommendations": [
+                    {
+                        "id": "SCHOL_42",
+                        "title": "DAAD Research Grants in Germany",
+                        "match_percentage": 85,
+                        "similarity_score": 0.8534
+                    },
+                    {
+                        "id": "SCHOL_15",
+                        "title": "Helmut Schmidt Programme",
+                        "match_percentage": 72,
+                        "similarity_score": 0.7245
+                    }
+                ]
+            }
+        }
+
+
+# ============================================================
+# Error Schemas
+# ============================================================
+
+class ErrorDetail(BaseModel):
+    """Detailed error information."""
+    field: Optional[str] = Field(
+        default=None,
+        description="Field that caused the error (if applicable)"
+    )
+    message: str = Field(description="Error message")
+
+
+class ErrorResponse(BaseModel):
+    """Standard error response for all error cases."""
+    success: bool = Field(
+        default=False,
+        description="Always False for error responses"
+    )
+    error: str = Field(
+        description="Error type/category"
+    )
+    detail: Optional[str] = Field(
+        default=None,
+        description="Detailed error information"
+    )
+    errors: Optional[List[ErrorDetail]] = Field(
+        default=None,
+        description="List of validation errors (for 422 responses)"
+    )
+    
+    class Config:
+        json_schema_extra = {
+            "example": {
+                "success": False,
+                "error": "Validation Error",
+                "detail": "Invalid input data",
+                "errors": [
+                    {
+                        "field": "profile_text",
+                        "message": "Profile text must contain at least 3 words"
+                    }
+                ]
+            }
+        }
+
+
+# ============================================================
+# Additional Utility Schemas
+# ============================================================
+
+class ScholarshipListItem(BaseModel):
+    """Scholarship item for listing endpoints (future use)."""
+    id: str
+    title: str
+    organization: str
+    country: str
+    monthly_amount_eur: Optional[float] = None
+    min_duration_months: Optional[int] = None
+    max_duration_months: Optional[int] = None
+
+
+class ScholarshipListResponse(BaseModel):
+    """Response for GET /scholarships endpoint (future use)."""
+    success: bool = True
+    count: int
+    scholarships: List[ScholarshipListItem]

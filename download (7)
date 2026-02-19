@@ -1,0 +1,302 @@
+import pandas as pd
+import numpy as np
+from typing import List, Dict, Set
+
+
+def precision_at_k(recommendations: List[Dict], relevant_items: Set[str], k: int) -> float:
+    """
+    Precision@K: What fraction of top-K recommendations are relevant?
+    """
+    if k == 0:
+        return 0.0
+    
+    top_k_ids = [rec['id'] for rec in recommendations[:k]]
+    relevant_in_top_k = len(set(top_k_ids) & relevant_items)
+
+    return relevant_in_top_k / k
+
+
+def recall_at_k(recommendations: List[Dict], relevant_items: Set[str], k: int) -> float:
+    """
+    Recall@K: What fraction of all relevant items appear in top-K?
+    """
+    if len(relevant_items) == 0:
+        return 0.0
+    
+    top_k_ids = [rec['id'] for rec in recommendations[:k]]
+    relevant_in_top_k = len(set(top_k_ids) & relevant_items)
+
+    return relevant_in_top_k / len(relevant_items)
+
+
+def average_precision_at_k(recommendations: List[Dict], relevant_items: Set[str], k: int) -> float:
+    """
+    Average Precision@K: Measures both ranking quality and hit rate
+    """
+    if not relevant_items:
+        return 0.0
+    
+    top_k_ids = [rec['id'] for rec in recommendations[:k]]
+    num_relevant = 0
+    sum_precision = 0.0
+
+    for i, rec_id in enumerate(top_k_ids, 1):
+        if rec_id in relevant_items:
+            num_relevant += 1
+            precision_at_i = num_relevant / i
+            sum_precision += precision_at_i
+
+    return sum_precision / min(k, len(relevant_items))
+
+
+def mean_average_precision(all_recommendations: List[List[Dict]], all_relevant: List[Set[str]], k: int) -> float:
+    """
+    Mean Average Precision across all profiles
+    """
+    if len(all_recommendations) != len(all_relevant):
+        raise ValueError("Mismatch between recommendations and relevant items")
+    
+    ap_scores = []
+    for recs, relevant in zip(all_recommendations, all_relevant):
+        ap = average_precision_at_k(recs, relevant, k)
+        ap_scores.append(ap)
+
+    return np.mean(ap_scores) if ap_scores else 0.0
+
+
+def mean_reciprocal_rank(all_recommendations: List[List[Dict]], all_relevant: List[Set[str]]) -> float:
+    """
+    Mean Reciprocal Rank: Average of 1/rank of first relevant item
+    """
+    reciprocal_ranks = []
+
+    for recs, relevant in zip(all_recommendations, all_relevant):
+        found = False
+        for i, rec in enumerate(recs, 1):
+            if rec['id'] in relevant:
+                reciprocal_ranks.append(1.0 / i)
+                found = True
+                break
+        if not found:
+            reciprocal_ranks.append(0.0)
+    
+    return np.mean(reciprocal_ranks) if reciprocal_ranks else 0.0
+
+
+def diversity_score(recommendations: List[Dict], attribute: str = 'areas') -> float:
+    """
+    Diversity Score: Ratio of unique values to total values for an attribute
+    """
+    if not recommendations:
+        return 0.0
+    
+    all_values = []
+    for rec in recommendations:
+        values = rec.get(attribute, [])
+        if isinstance(values, list):
+            all_values.extend(values)
+        else:
+            all_values.append(values)
+
+    if not all_values:
+        return 0.0
+    
+    return len(set(all_values)) / len(all_values)
+
+
+class RecommenderEvaluator:
+    def __init__(self, recommender, test_profiles: List[Dict]):
+        self.recommender = recommender
+        self.test_profiles = test_profiles
+        self.results = []
+
+    def _find_relevant_scholarships(self, profile: Dict) -> Set[str]:
+        """
+        Find scholarships that match the profile's level and areas
+        """
+        df = self.recommender.scholarship_df
+        
+        profile_level = profile.get('level', 'any')
+        profile_areas = profile.get('areas', [])
+        
+        # Filter by level
+        level_match = df['levels'].apply(
+            lambda x: profile_level in x or 'any' in x
+        )
+        
+        # Filter by areas - match if any area overlaps
+        area_match = df['areas'].apply(
+            lambda x: any(area in x for area in profile_areas) or 'any' in x
+        )
+        
+        relevant = df[level_match & area_match]
+        return set(relevant['id'].tolist())
+
+    def evaluate_profile(self, profile: Dict, k: int = 10) -> Dict:
+        """
+        Evaluate recommendations for a single user profile
+        """
+        # Generate recommendations
+        recommendations = self.recommender.recommend(
+            user_profile=profile['description'],
+            k=k,
+            level_filter=profile.get('level', None)
+        )
+
+        # Find relevant scholarships
+        relevant_scholarships = self._find_relevant_scholarships(profile)
+
+        # Calculate metrics
+        results = {
+            'profile_id': profile['id'],
+            'profile_name': profile.get('name', 'Unknown'),
+            'num_recommendations': len(recommendations),
+            'num_relevant': len(relevant_scholarships),
+            'precision@5': precision_at_k(recommendations, relevant_scholarships, 5),
+            'precision@10': precision_at_k(recommendations, relevant_scholarships, 10),
+            'recall@5': recall_at_k(recommendations, relevant_scholarships, 5),
+            'recall@10': recall_at_k(recommendations, relevant_scholarships, 10),
+            'average_precision@10': average_precision_at_k(recommendations, relevant_scholarships, 10),
+            'mrr': mean_reciprocal_rank([recommendations], [relevant_scholarships]),
+            'diversity_areas': diversity_score(recommendations, 'areas'),
+            'diversity_regions': diversity_score(recommendations, 'regions'),
+            'avg_match_score': np.mean([r['match_percentage'] for r in recommendations]) if recommendations else 0,
+            'recommendations': recommendations
+        }
+        
+        return results
+
+    def evaluate_all(self, k: int = 10) -> Dict:
+        """
+        Evaluate recommender on all test profiles and compute aggregate metrics
+        """
+        print(f"\nEvaluating recommender on {len(self.test_profiles)} profiles")
+
+        all_results = []
+
+        for i, profile in enumerate(self.test_profiles, 1):
+            print(f"\n[{i}/{len(self.test_profiles)}] Evaluating {profile.get('name', 'Profile')}")
+            result = self.evaluate_profile(profile, k=k)
+            all_results.append(result)
+
+            print(f"  Precision@10: {result['precision@10']:.3f}")
+            print(f"  Recall@10: {result['recall@10']:.3f}")
+            print(f"  MRR: {result['mrr']:.3f}")
+            print(f"  Avg Match Score: {result['avg_match_score']:.1f}%")
+
+        # Aggregate results
+        aggregate = {
+            'num_profiles': len(all_results),
+            'mean_precision@5': np.mean([r['precision@5'] for r in all_results]),
+            'mean_precision@10': np.mean([r['precision@10'] for r in all_results]),
+            'mean_recall@5': np.mean([r['recall@5'] for r in all_results]),
+            'mean_recall@10': np.mean([r['recall@10'] for r in all_results]),
+            'mean_average_precision@10': np.mean([r['average_precision@10'] for r in all_results]),
+            'mean_mrr': np.mean([r['mrr'] for r in all_results]),
+            'mean_diversity_areas': np.mean([r['diversity_areas'] for r in all_results]),
+            'mean_diversity_regions': np.mean([r['diversity_regions'] for r in all_results]),
+            'mean_match_score': np.mean([r['avg_match_score'] for r in all_results]),
+            'detailed_results': all_results
+        }
+
+        return aggregate
+
+    def print_summary(self, results: Dict):
+        """
+        Print formatted evaluation summary
+        """
+        print("\n" + "="*60)
+        print("RECOMMENDER EVALUATION SUMMARY")
+        print("="*60)
+        
+        print(f"\nTest Profiles: {results['num_profiles']}")
+
+        print(f"\nPrecision Metrics")
+        print(f"  Precision@5:  {results['mean_precision@5']:.3f}")
+        print(f"  Precision@10: {results['mean_precision@10']:.3f}")
+
+        print(f"\nRecall Metrics")
+        print(f"  Recall@5:  {results['mean_recall@5']:.3f}")
+        print(f"  Recall@10: {results['mean_recall@10']:.3f}")
+
+        print(f"\nRanking Metrics")
+        print(f"  MAP@10: {results['mean_average_precision@10']:.3f}")
+        print(f"  MRR:    {results['mean_mrr']:.3f}")
+
+        print(f"\nDiversity Metrics")
+        print(f"  Diversity (areas):   {results['mean_diversity_areas']:.3f}")
+        print(f"  Diversity (regions): {results['mean_diversity_regions']:.3f}")
+
+        print(f"\nQuality Metrics")
+        print(f"  Average Match Score: {results['mean_match_score']:.1f}%")
+        print("="*60 + "\n")
+
+    def save_results(self, results: Dict, filename: str = 'evaluation_results.json'):
+        """
+        Save evaluation results to JSON file
+        """
+        import json
+        
+        # Convert numpy types to native Python types for JSON serialization
+        def convert_types(obj):
+            if isinstance(obj, (np.integer, np.floating)):
+                return float(obj)
+            elif isinstance(obj, dict):
+                return {k: convert_types(v) for k, v in obj.items()}
+            elif isinstance(obj, list):
+                return [convert_types(item) for item in obj]
+            return obj
+
+        results_serializable = convert_types(results)
+        
+        with open(filename, 'w') as f:
+            json.dump(results_serializable, f, indent=2)
+        
+        print(f"Results saved to {filename}")
+
+
+def main():
+    """
+    Example usage: Load data, train recommender, and evaluate
+    """
+    from tfidf_recommender import TFIDFRecommender
+    
+    # Load and prepare data
+    print("Loading scholarship data...")
+    df = pd.read_csv('scholarships_data.csv')
+    
+    # Parse list columns
+    for col in ['levels', 'areas', 'regions', 'types']:
+        if col in df.columns:
+            df[col] = df[col].apply(lambda x: eval(x) if isinstance(x, str) else x)
+
+    # Load test profiles
+    print("Loading test profiles...")
+    test_profiles = [
+        {
+            'id': 'profile_1',
+            'name': 'Undergraduate STEM Student',
+            'description': 'Looking for undergraduate engineering scholarships in Germany',
+            'level': 'undergraduate',
+            'areas': ['stem']
+        },
+        # Add more profiles as needed
+    ]
+
+    # Initialize and fit recommender
+    print("Training recommender...")
+    recommender = TFIDFRecommender(max_features=1000, alpha=0.5)
+    recommender.fit(df)
+
+    # Evaluate
+    print("Evaluating recommender...")
+    evaluator = RecommenderEvaluator(recommender, test_profiles)
+    results = evaluator.evaluate_all(k=10)
+
+    # Print and save results
+    evaluator.print_summary(results)
+    evaluator.save_results(results)
+
+
+if __name__ == "__main__":
+    main()

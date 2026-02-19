@@ -1,0 +1,126 @@
+import pandas as pd
+import numpy as np
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.metrics.pairwise import cosine_similarity
+from sentence_transformers import SentenceTransformer
+
+
+class TFIDFRecommender:
+    """
+    Hybrid Recommender:
+    - TF-IDF for keyword precision + explainability
+    - Sentence-BERT for semantic similarity
+    """
+
+    def __init__(self, max_features: int = 1000, alpha: float = 0.5):
+        self.alpha = alpha  # weighting between TF-IDF and BERT
+
+        # TF-IDF
+        self.vectorizer = TfidfVectorizer(
+            max_features=max_features,
+            ngram_range=(1, 2),
+            stop_words='english'
+        )
+
+        # BERT (lightweight & fast)
+        self.bert_model = SentenceTransformer("all-MiniLM-L6-v2")
+
+        self.scholarship_df = None
+        self.tfidf_vectors = None
+        self.bert_vectors = None
+
+    def prepare_text(self, row: pd.Series) -> str:
+        text_parts = [
+            str(row.get('title', '')),
+            str(row.get('description', '')),
+            " ".join(row.get('areas', [])),
+            " ".join(row.get('levels', [])),
+            " ".join(row.get('regions', []))
+        ]
+        return " ".join(text_parts).lower()
+
+    def fit(self, scholarship_df: pd.DataFrame):
+        self.scholarship_df = scholarship_df.copy()
+
+        # Ensure list columns are actually lists
+        for col in ['levels', 'areas', 'regions']:
+            if col in self.scholarship_df.columns:
+                if isinstance(self.scholarship_df[col].iloc[0], str):
+                    self.scholarship_df[col] = self.scholarship_df[col].apply(eval)
+
+        corpus = self.scholarship_df.apply(self.prepare_text, axis=1)
+
+        # TF-IDF vectors
+        self.tfidf_vectors = self.vectorizer.fit_transform(corpus)
+
+        # BERT embeddings
+        self.bert_vectors = self.bert_model.encode(
+            corpus.tolist(),
+            show_progress_bar=True,
+            convert_to_numpy=True,
+            normalize_embeddings=True
+        )
+
+        print(f"Hybrid recommender fitted with {len(corpus)} scholarships.")
+
+    def recommend(self, user_profile: str, k: int = 5, level_filter: str = None):
+        # TF-IDF similarity
+        user_tfidf = self.vectorizer.transform([user_profile])
+        tfidf_sim = cosine_similarity(user_tfidf, self.tfidf_vectors)[0]
+
+        # BERT similarity
+        user_bert = self.bert_model.encode(
+            [user_profile],
+            normalize_embeddings=True
+        )
+        bert_sim = cosine_similarity(user_bert, self.bert_vectors)[0]
+
+        # Hybrid score
+        final_score = self.alpha * tfidf_sim + (1 - self.alpha) * bert_sim
+
+        results_df = self.scholarship_df.copy()
+        results_df['similarity_score'] = final_score
+
+        if level_filter:
+            results_df = results_df[
+                results_df['levels'].apply(
+                    lambda x: level_filter in x or 'any' in x
+                )
+            ]
+
+        top_k = results_df.sort_values(
+            by='similarity_score',
+            ascending=False
+        ).head(k)
+
+        recommendations = []
+        for _, row in top_k.iterrows():
+            recommendations.append({
+                'id': row['id'],
+                'title': row['title'],
+                'match_percentage': int(row['similarity_score'] * 100),
+                'similarity_score': row['similarity_score']
+            })
+
+        return recommendations
+
+    def explain_recommendation(self, user_profile: str, scholarship_id: str):
+        """
+        Explanation uses TF-IDF-style keyword overlap
+        (BERT is not directly explainable)
+        """
+        row = self.scholarship_df[
+            self.scholarship_df['id'] == scholarship_id
+        ].iloc[0]
+
+        scholarship_text = self.prepare_text(row)
+
+        user_words = set(user_profile.lower().split())
+        scholarship_words = set(scholarship_text.split())
+
+        common = user_words.intersection(scholarship_words)
+
+        boring_words = {'in', 'the', 'and', 'for', 'to', 'a', 'of'}
+        meaningful_common = common - boring_words
+
+        return list(meaningful_common)[:5]
